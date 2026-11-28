@@ -1,0 +1,315 @@
+#!/usr/bin/env bash
+# Round-2 (NAS23) PARTIAL completion for 10x GSE that already have some BAMs.
+#   GSE123904 (16/30, missing 14), GSE162616 (9/13, missing 4)
+# Strategy: extend the round-1 cellranger_output dir IN PLACE (it already lives on NAS23).
+#   * resume check: skip sample whose outs/possorted_genome_bam.bam exists & non-empty
+#   * only the missing GSM get re-run
+#   * EXISTING_BAM_ROOT per GSE comes from TASK_TSV 3rd column (round-1 cellranger_output)
+#   * new GSM output written into the SAME EXISTING_BAM_ROOT so the manifest stays unified
+# TASK_TSV: <GSE><TAB><nas23_download_root><TAB><existing_cellranger_output_root>
+set -euo pipefail
+
+HOSTNAME_SHORT=$(hostname -s)
+case "$HOSTNAME_SHORT" in
+    90|S90|s90)
+        export R_LIBS="/s1/SHARE/01_software/R_442_SeuratV5/library"
+        export RSCRIPT="/s1/mengzijun/anaconda3/envs/r442/bin/Rscript"
+        export SAMTOOLS="/s1/mengzijun/anaconda3/envs/samtools/bin/samtools"
+        export TMPDIR="/s2/mengzijun/tmp"
+        CONDA_SH="/s1/mengzijun/anaconda3/etc/profile.d/conda.sh"
+        SERVER_TAG="S90"
+        ;;
+    91|S91|s91)
+        export R_LIBS="/s1/SHARE/01_software/R_442_SeuratV5/library"
+        export RSCRIPT="$HOME/anaconda3/envs/r442/bin/Rscript"
+        export SAMTOOLS="$HOME/anaconda3/envs/samtools/bin/samtools"
+        export TMPDIR="/s3/mengzijun/tmp"
+        export SCANPY="$HOME/anaconda3/envs/samtools/bin/scanpy"
+        CONDA_SH="$HOME/anaconda3/etc/profile.d/conda.sh"
+        SERVER_TAG="S91"
+        ;;
+    97|S97|s97)
+        export R_LIBS="/s1/SHARE/01_software/R_442_SeuratV5/library"
+        export RSCRIPT="/s1/mengzijun/anaconda3/envs/r442/bin/Rscript"
+        export SAMTOOLS="/s1/mengzijun/anaconda3/envs/samtools/bin/samtools"
+        export TMPDIR="/s972/mengzijun/tmp"
+        CONDA_SH="/s1/mengzijun/anaconda3/etc/profile.d/conda.sh"
+        SERVER_TAG="S97"
+        ;;
+    98|S98|s98)
+        export R_LIBS="/s1/SHARE/01_software/R_442_SeuratV5/library"
+        export RSCRIPT="/s1/mengzijun/anaconda3/envs/r442/bin/Rscript"
+        export SAMTOOLS="/s1/mengzijun/anaconda3/envs/samtools/bin/samtools"
+        export TMPDIR="/s982/mengzijun/tmp"
+        CONDA_SH="/s1/mengzijun/anaconda3/etc/profile.d/conda.sh"
+        SERVER_TAG="S98"
+        ;;
+    *)
+        echo "错误：未知服务器 $HOSTNAME_SHORT，请检查环境配置。" >&2
+        exit 1
+        ;;
+esac
+
+ROOT="${ROOT:-/s1/SHARE/03_scHDAPA}"
+NAS23_ROOT="${NAS23_ROOT:-/nas23/lab/mengzijun/02_rawdata/01_schdapa/apa_benchmark_202607}"
+WORKDIR="${WORKDIR:-${NAS23_ROOT}/work_rebuild_round2}"
+TASK_TSV="${TASK_TSV:?TASK_TSV is required: <GSE><TAB><nas23_download_root><TAB><existing_cellranger_output_root>}"
+OUT_ROOT="${OUT_ROOT:-${WORKDIR}/partial_10x_${SERVER_TAG}}"
+CELLRANGER="${CELLRANGER:-/s1/SHARE/01_software/cellranger-9.0.0/cellranger}"
+TRANSCRIPTOME="${TRANSCRIPTOME:-/s1/SHARE/00_ref_genecode/refdata-gex-GRCh38-2024-A}"
+
+MERGE_THREADS="${MERGE_THREADS:-12}"
+CELLRANGER_CONCURRENT="${CELLRANGER_CONCURRENT:-3}"
+CELLRANGER_CORES="${CELLRANGER_CORES:-24}"
+CELLRANGER_MEMGB="${CELLRANGER_MEMGB:-120}"
+FORCE_CELLRANGER="${FORCE_CELLRANGER:-0}"
+
+mkdir -p "$OUT_ROOT" "$TMPDIR"
+
+if [ -f "$CONDA_SH" ]; then
+  set +u
+  # shellcheck disable=SC1090
+  source "$CONDA_SH"
+  conda activate samtools || true
+  set -u
+fi
+
+need_file() {
+  if [ ! -e "$1" ]; then
+    echo "ERROR: required path not found: $1" >&2
+    exit 1
+  fi
+}
+
+need_file "$TASK_TSV"
+need_file "$CELLRANGER"
+need_file "$TRANSCRIPTOME"
+
+log_msg() {
+  echo "[$(date '+%F %T')] $*"
+}
+
+make_sample_run_tsv() {
+  local run_manifest="$1"
+  local sample_run_tsv="$2"
+  python3 - "$run_manifest" "$sample_run_tsv" <<'PY'
+import csv
+import re
+import sys
+
+src, dst = sys.argv[1], sys.argv[2]
+with open(src, newline="", encoding="utf-8", errors="replace") as handle:
+    rows = list(csv.DictReader(handle))
+if not rows:
+    raise SystemExit(f"empty run manifest: {src}")
+
+def sample_name(row):
+    for key in ("SampleName", "Sample", "BioSample", "Experiment", "LibraryName"):
+        val = (row.get(key) or "").strip()
+        if val:
+            m = re.search(r"(GSM\d+)", val)
+            return m.group(1) if m else re.sub(r"[^A-Za-z0-9_.-]+", "_", val)
+    raise SystemExit(f"cannot infer sample name for row: {row}")
+
+with open(dst, "w", encoding="utf-8") as out:
+    for row in rows:
+        run = (row.get("Run") or "").strip()
+        if re.match(r"^[SED]RR\d+$", run):
+            out.write(f"{sample_name(row)}\t{run}\n")
+PY
+}
+
+organize_10x_fastq() {
+  local gse="$1"
+  local fastq_raw="$2"
+  local sample_run_tsv="$3"
+  local organized_fastq="$4"
+  python3 - "$gse" "$fastq_raw" "$sample_run_tsv" "$organized_fastq" <<'PY'
+from collections import defaultdict
+from pathlib import Path
+import os
+import shutil
+import sys
+
+gse, fastq_raw, sample_run_tsv, organized_fastq = sys.argv[1:]
+fastq_raw = Path(fastq_raw)
+organized_fastq = Path(organized_fastq)
+organized_fastq.mkdir(parents=True, exist_ok=True)
+
+sample_runs = defaultdict(list)
+with open(sample_run_tsv, encoding="utf-8") as handle:
+    for line in handle:
+        if not line.strip():
+            continue
+        sample, run = line.rstrip("\n").split("\t")[:2]
+        sample_runs[sample].append(run)
+
+if not sample_runs:
+    raise SystemExit(f"[{gse}] no sample/run rows in {sample_run_tsv}")
+
+def cat_fastqs(srcs, dst):
+    expected = sum(s.stat().st_size for s in srcs)
+    if dst.exists() and dst.stat().st_size == expected:
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_suffix(dst.suffix + ".tmp")
+    with open(tmp, "wb") as out:
+        for src in srcs:
+            with open(src, "rb") as inp:
+                shutil.copyfileobj(inp, out, length=1024 * 1024)
+    os.replace(tmp, dst)
+    return True
+
+ok = 0
+failed = 0
+for sample, runs in sorted(sample_runs.items()):
+    r1s = []
+    r2s = []
+    for run in runs:
+        r1 = fastq_raw / f"{run}_1.fastq.gz"
+        r2 = fastq_raw / f"{run}_2.fastq.gz"
+        if not r1.exists() or not r2.exists():
+            print(f"[{gse}][{sample}] missing R1/R2 for {run}: {r1} {r2}", file=sys.stderr)
+            failed += 1
+            continue
+        r1s.append(r1)
+        r2s.append(r2)
+    if not r1s or not r2s:
+        continue
+    sample_dir = organized_fastq / sample
+    out_r1 = sample_dir / f"{sample}_S1_L001_R1_001.fastq.gz"
+    out_r2 = sample_dir / f"{sample}_S1_L001_R2_001.fastq.gz"
+    cat_fastqs(r1s, out_r1)
+    cat_fastqs(r2s, out_r2)
+    print(f"[{gse}][{sample}] organized {len(runs)} runs -> {sample_dir}")
+    ok += 1
+
+print(f"[{gse}] organize done: ok_samples={ok} failed_rows={failed}")
+if ok == 0 or failed:
+    raise SystemExit(1)
+PY
+}
+
+run_cellranger_one() {
+  local gse="$1"
+  local sample_dir="$2"
+  local cellranger_root="$3"
+  local sample
+  sample=$(basename "$sample_dir")
+  local out_dir="${cellranger_root}/${sample}"
+  local bam="${out_dir}/outs/possorted_genome_bam.bam"
+
+  if [ "$FORCE_CELLRANGER" != "1" ] && [ -s "$bam" ]; then
+    echo "[$gse][$sample] BAM exists, skip: $bam"
+    return 0
+  fi
+  if [ -e "$out_dir" ] && [ ! -s "$bam" ]; then
+    local backup="${out_dir}.incomplete_$(date +%Y%m%d_%H%M%S)"
+    echo "[$gse][$sample] move incomplete output to $backup"
+    mv "$out_dir" "$backup"
+  elif [ "$FORCE_CELLRANGER" = "1" ] && [ -e "$out_dir" ]; then
+    local backup="${out_dir}.force_backup_$(date +%Y%m%d_%H%M%S)"
+    echo "[$gse][$sample] FORCE_CELLRANGER=1 move existing output to $backup"
+    mv "$out_dir" "$backup"
+  fi
+
+  echo "[$gse][$sample] cellranger count"
+  (
+    cd "$cellranger_root"
+    "$CELLRANGER" count \
+      --id "$sample" \
+      --transcriptome "$TRANSCRIPTOME" \
+      --fastqs "$sample_dir" \
+      --sample "$sample" \
+      --chemistry auto \
+      --create-bam true \
+      --localcores "$CELLRANGER_CORES" \
+      --localmem "$CELLRANGER_MEMGB"
+  )
+  if [ ! -s "$bam" ]; then
+    echo "[$gse][$sample] ERROR: BAM not produced: $bam" >&2
+    return 1
+  fi
+}
+
+export CELLRANGER TRANSCRIPTOME CELLRANGER_CORES CELLRANGER_MEMGB FORCE_CELLRANGER
+export -f run_cellranger_one
+
+process_gse() {
+  local gse="$1"
+  local download_root="$2"
+  local cellranger_root="$3"   # round-1 existing root (extended in place)
+  local gse_dir="${download_root}/${gse}"
+  local fastq_raw="${gse_dir}/fastq_raw"
+  local run_manifest="${gse_dir}/runinfo/${gse}_run_manifest.csv"
+  local gse_out="${OUT_ROOT}/${gse}"
+  local organized_fastq="${gse_out}/organized_fastq"
+  local sample_run_tsv="${gse_out}/${gse}_sample_runs.tsv"
+
+  mkdir -p "$gse_out" "$organized_fastq" "$cellranger_root"
+  log_msg "[$gse] START download_root=$download_root cellranger_root=$cellranger_root"
+
+  need_file "$gse_dir"
+  need_file "$fastq_raw"
+  need_file "$run_manifest"
+
+  # pre-resume inventory
+  local existing_bams new_targets
+  existing_bams=$(find "$cellranger_root" -path '*/outs/possorted_genome_bam.bam' -type f -size +0c 2>/dev/null | wc -l | tr -d ' ')
+  log_msg "[$gse] resume inventory: existing BAMs=$existing_bams in $cellranger_root"
+
+  make_sample_run_tsv "$run_manifest" "$sample_run_tsv"
+  organize_10x_fastq "$gse" "$fastq_raw" "$sample_run_tsv" "$organized_fastq"
+
+  local sample_count
+  sample_count=$(find "$organized_fastq" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
+  if [ "$sample_count" -eq 0 ]; then
+    echo "[$gse] ERROR: no organized sample FASTQ dirs: $organized_fastq" >&2
+    return 1
+  fi
+
+  log_msg "[$gse] run Cell Ranger (resume) total_samples=$sample_count concurrent=$CELLRANGER_CONCURRENT cores=$CELLRANGER_CORES memGB=$CELLRANGER_MEMGB"
+  set +e
+  find "$organized_fastq" -mindepth 1 -maxdepth 1 -type d -print0 |
+    xargs -0 -r -n 1 -P "$CELLRANGER_CONCURRENT" bash -c 'run_cellranger_one "$1" "$3" "$2"' _ "$gse" "$cellranger_root"
+  local cr_exit=$?
+  set -e
+
+  local bam_count
+  bam_count=$(find "$cellranger_root" -path '*/outs/possorted_genome_bam.bam' -type f -size +0c | wc -l | tr -d ' ')
+  {
+    echo "gse,total_sample_count,bam_count_after,cellranger_root,cellranger_xargs_exit,round"
+    echo "${gse},${sample_count},${bam_count},${cellranger_root},${cr_exit},nas23_round2_partial"
+  } > "${gse_out}/${gse}_partial_10x_cellranger_status.csv"
+  cat "${gse_out}/${gse}_partial_10x_cellranger_status.csv"
+
+  if [ "$bam_count" -ne "$sample_count" ]; then
+    echo "[$gse] ERROR: incomplete after partial rebuild: bam_count=${bam_count}, sample_count=${sample_count}" >&2
+    return 1
+  fi
+  log_msg "[$gse] DONE"
+}
+
+failed=0
+while IFS=$'\t' read -r gse download_root cellranger_root extra; do
+  [ -z "${gse:-}" ] && continue
+  case "$gse" in \#*) continue ;; esac
+  if [ -n "${extra:-}" ]; then
+    echo "ERROR: invalid TASK_TSV row (expected 3 cols): $gse $download_root $cellranger_root $extra" >&2
+    failed=1
+    continue
+  fi
+  if ! process_gse "$gse" "$download_root" "$cellranger_root" > "${OUT_ROOT}/${gse}.partial_10x_cellranger.log" 2>&1; then
+    echo "[$gse] FAILED; see ${OUT_ROOT}/${gse}.partial_10x_cellranger.log" >&2
+    failed=1
+  else
+    echo "[$gse] OK; see ${OUT_ROOT}/${gse}.partial_10x_cellranger.log"
+  fi
+done < "$TASK_TSV"
+
+if [ "$failed" -ne 0 ]; then
+  echo "Some partial 10x GSE failed. Check logs under: $OUT_ROOT" >&2
+  exit 1
+fi
+
+echo "All partial 10x GSE completed. OUT_ROOT=$OUT_ROOT"

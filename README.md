@@ -97,6 +97,17 @@ Source datasets are obtained from:
 - [CancerSEA](http://biocc.hrbmu.edu.cn/CancerSEA/)
 - [DiSignAtlas](https://disignat.biomix.cn.edu.cn/)
 
+## Additional Directories in v1.0.0
+
+- `fastq_to_bam/` — Platform-specific FASTQ-to-BAM alignment and reconstruction scripts (10x Genomics Cell Ranger, BD Rhapsody STARsolo 1MM, Drop-seq STARsolo, and SRA/BAM repair utilities).
+- `envs/` — Pinned Conda environment specifications (`r442.yml`, `samtools.yml`, `celloracle.yml`) and exact R/Bioconductor package versions (`rlibs_seuratV5_versions.tsv`).
+- `utils/` — Batch execution helpers and reusable RNA/APA utility scripts.
+- `RELEASE_NOTES_v1.0.0.md` — Full v1.0.0 release notes and reproducibility documentation.
+
+## Processed Data Archive
+
+- Zenodo data deposit: [doi:10.5281/zenodo.22904033](https://doi.org/10.5281/zenodo.22904033)
+
 ## Citation
 
 If you use this pipeline, please cite:
