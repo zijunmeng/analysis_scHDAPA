@@ -222,7 +222,9 @@ calc_scatter_with_pvalue <- function(counts_mat_pool, counts_mat_sample,
 
     gene_symbol <- if ("GeneSymbol" %in% colnames(pd_info)) pd_info[p_idx, "GeneSymbol"] else g
 
-    # --- 全局 pool 的 log2FC (散点图坐标，与原脚本一致) ---
+    # Distal- and proximal-count log2 fold changes (pseudocount 1).
+    # log2_dpas is NOT log2[(D/P)_case / (D/P)_ctrl]. Fig. 4A plots log2_dpas.
+    # Lengthening: log2_dpas > 1 and log2_ppas < -1. Shortening is the opposite pair of inequalities.
     log2_dpas_val <- log2((counts_mat_pool[d_idx, case_state] + 1) / (counts_mat_pool[d_idx, ctrl_state] + 1))
     log2_ppas_val <- log2((counts_mat_pool[p_idx, case_state] + 1) / (counts_mat_pool[p_idx, ctrl_state] + 1))
 

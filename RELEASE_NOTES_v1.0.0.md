@@ -1,4 +1,14 @@
-# analysis_scHDAPA v1.0.0 — Release Notes
+# analysis_scHDAPA release notes
+
+## v1.0.1 — documentation corrections only
+
+No result tables were recomputed. v1.0.0 numerical outputs are unchanged.
+
+- `templates/apa/02_movAPA.R`: the reference BED used in production is PolyASite v3.0, not PolyA_DB. Help text and log messages now say so. The matching code is unchanged.
+- `stage1_annotation/04b_add_scatter_pvalue.R`: `log2_dpas` and `log2_ppas` are documented as pseudocounted log2 fold-changes of distal and proximal UMI counts. They are not the log2 ratio of case and control D/P ratios. The formula is unchanged.
+- `DATA_DICTIONARY.md`: `novel_25` / `novel_50` are novelty flags versus PolyASite v3.0. The data archive doi:10.5281/zenodo.22904033 still contains the previous dictionary wording until a new data version is deposited.
+
+## v1.0.0
 
 Code release corresponding to the revised manuscript:
 > **scHDAPA: a single-cell database of human disease-associated alternative polyadenylation** (*BMC Bioinformatics*)

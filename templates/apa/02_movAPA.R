@@ -68,7 +68,7 @@ option_list <- list(
   
   make_option(c("--ref_annodb"), type="character",
               default="",
-              help="PolyA_DB参考注释文件路径，留空则跳过 [default: 跳过]"),
+              help="参考BED路径。生产流程使用 PolyASite v3.0，不是 PolyA_DB。留空则跳过 [default: 跳过]"),
   
   make_option(c("--ext_3utr"), type="integer", default=2000,
               help="3'UTR延伸长度 [default: %default]"),
@@ -333,9 +333,9 @@ PACdsIP <- removePACdsIP(PACds,
                          conA = 6,
                          sepA = 7)
 
-# 2. PolyA_DB 注释 (Annotate with reference BED)
+# 2. Reference-BED annotation. Production passes PolyASite v3.0, not PolyA_DB.
 if(opt$ref_annodb != "" && file.exists(opt$ref_annodb)){
-  message(glue(">>> 使用 PolyA_DB 注释: {basename(opt$ref_annodb)}"))
+  message(glue(">>> 使用参考 BED 注释 (production: PolyASite v3.0): {basename(opt$ref_annodb)}"))
   
   # 读取 annodb 文件并添加列名
   annodb <- read.table(opt$ref_annodb, header = FALSE)
@@ -368,13 +368,13 @@ if(opt$ref_annodb != "" && file.exists(opt$ref_annodb)){
   # 重建 PACds 对象
   PACds <- createPACdataset(counts = count, anno = anno)
   
-  cat(glue(">>> PolyA_DB 挽回: {nrow(IP.ovp$ovp@anno)} 个 IP 位点被保留\n"))
+  cat(glue(">>> 参考 BED 挽回 (production: PolyASite v3.0): {nrow(IP.ovp$ovp@anno)} 个 IP 位点被保留\n"))
   
 } else {
   if(opt$ref_annodb != "" && !file.exists(opt$ref_annodb)){
     warning(glue("指定的 annodb 文件不存在: {opt$ref_annodb}"))
   }
-  message(">>> 跳过 PolyA_DB 注释（未提供参考文件或文件不存在）")
+  message(">>> 跳过参考 BED 注释（未提供参考文件或文件不存在；生产文件为 PolyASite v3.0）")
   PACds <- PACdsIP$real
 }
 
